@@ -1,0 +1,18 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+
+# Local environment (contains secrets - never commit)
+.env
+.env.*
+!.env.example
+
+# Runtime logs
+*.log
+
+# OS / editor files
+.DS_Store
+.idea/
+.vscode/
