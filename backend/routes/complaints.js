@@ -13,7 +13,6 @@ import {
 } from '../utils/tracking.js';
 
 const router = Router();
-const offlineComplaints = [];
 
 const trackLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -66,23 +65,6 @@ router.post('/', async (req, res) => {
   try {
     const data = buildComplaintData(req.body || {});
 
-    if (mongoose.connection.readyState !== 1) {
-      const offlineComplaint = {
-        ...data,
-        _id: `offline-complaint-${Date.now()}`,
-        _offline: true,
-        createdAt: new Date().toISOString(),
-      };
-      offlineComplaints.unshift(offlineComplaint);
-      notifyNewRequest('complaint', offlineComplaint);
-
-      return res.status(201).json({
-        success: true,
-        message: 'Complaint submitted successfully.',
-        data: offlineComplaint,
-      });
-    }
-
     const complaint = await createComplaint(data);
     notifyNewRequest('complaint', complaint);
 
@@ -117,10 +99,7 @@ router.post('/track', trackLimiter, async (req, res) => {
       });
     }
 
-    const record =
-      mongoose.connection.readyState !== 1
-        ? offlineComplaints.find((item) => normaliseTrackingId(item.trackingId) === trackingId)
-        : await Complaint.findOne({ trackingId }).lean();
+    const record = await Complaint.findOne({ trackingId }).lean();
 
     const notFound = () =>
       res.status(404).json({
@@ -143,11 +122,6 @@ router.post('/track', trackLimiter, async (req, res) => {
 /** GET /api/complaints — list all complaints (admin only). */
 router.get('/', requireAdmin, async (req, res) => {
   try {
-    if (mongoose.connection.readyState !== 1) {
-      const data = [...offlineComplaints];
-      return res.status(200).json({ success: true, count: data.length, data });
-    }
-
     const complaints = await Complaint.find().sort({ createdAt: -1 });
     return res.status(200).json({
       success: true,
@@ -179,14 +153,11 @@ router.patch('/:id/status', requireAdmin, async (req, res) => {
     }
 
     const id = String(req.params.id || '');
-    const isOffline = id.startsWith('offline-');
-    if (!isOffline && !mongoose.isValidObjectId(id)) {
+    if (!mongoose.isValidObjectId(id)) {
       return res.status(400).json({ success: false, message: 'Invalid complaint reference.' });
     }
 
-    const record = isOffline
-      ? offlineComplaints.find((item) => item._id === id)
-      : await Complaint.findById(id);
+    const record = await Complaint.findById(id);
 
     if (!record) {
       return res.status(404).json({ success: false, message: 'Complaint not found.' });
@@ -217,7 +188,7 @@ router.patch('/:id/status', requireAdmin, async (req, res) => {
     record.status = status;
     record.statusHistory = [...(record.statusHistory || []), entry];
 
-    if (!isOffline) await record.save();
+    await record.save();
     notifyStatusChange('complaint', record, previousStatus);
 
     return res.status(200).json({

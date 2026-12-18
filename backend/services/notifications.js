@@ -1,10 +1,5 @@
-import dns from 'node:dns';
 import nodemailer from 'nodemailer';
 import { sendNotification, setVapidDetails } from 'web-push';
-
-// Some networks advertise an IPv6 address for Gmail but cannot actually route to
-// it. Prefer IPv4 so nodemailer never stalls on an unreachable AAAA record.
-dns.setDefaultResultOrder?.('ipv4first');
 
 /**
  * Central notification service.
@@ -34,6 +29,7 @@ const subscriptions = new Set();
 
 let transporter;
 let transporterInitialised = false;
+let vapidInitialised = false;
 
 if (smtpHost && smtpPort && smtpUser && smtpPass && adminEmail) {
   transporter = nodemailer.createTransport({
@@ -55,6 +51,7 @@ if (smtpHost && smtpPort && smtpUser && smtpPass && adminEmail) {
 if (vapidPublicKey && vapidPrivateKey) {
   try {
     setVapidDetails(vapidSubject, vapidPublicKey, vapidPrivateKey);
+    vapidInitialised = true;
   } catch (error) {
     console.warn(`[notifications] Invalid VAPID keys — web push disabled: ${error.message}`);
   }
@@ -67,7 +64,7 @@ export function isEmailConfigured() {
 }
 
 export function isPushConfigured() {
-  return Boolean(vapidPublicKey && vapidPrivateKey);
+  return vapidInitialised;
 }
 
 export function getVapidPublicKey() {

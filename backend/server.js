@@ -3,13 +3,13 @@
 import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
-import mongoose from 'mongoose';
 import rateLimit from 'express-rate-limit';
 
 import authRouter from './routes/auth.js';
 import appointmentsRouter from './routes/appointments.js';
 import complaintsRouter from './routes/complaints.js';
 import notificationsRouter from './routes/notifications.js';
+import { ensureDatabase } from './config/db.js';
 
 const app = express();
 const adminEmail = process.env.ADMIN_EMAIL?.trim();
@@ -22,18 +22,27 @@ if (!adminEmail || !adminPassword) {
 /* ----------------------------- Global middleware ---------------------------- */
 
 // CORS - allow the frontend (and any configured origins) to call the API
-const allowedOrigins = (process.env.CLIENT_URL || 'http://localhost:5173')
+const configuredOrigins = (process.env.CLIENT_URL || '')
   .split(',')
-  .map((o) => o.trim());
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+const allowedOrigins = new Set([
+  ...configuredOrigins,
+  ...(process.env.VERCEL === '1'
+    ? ['https://car-electrician2-frontend.vercel.app']
+    : ['http://localhost:5173']),
+]);
 
 app.use(
   cors({
     credentials: true,
     origin(origin, callback) {
-      if (!origin || allowedOrigins.includes(origin)) {
+      if (!origin || allowedOrigins.has(origin)) {
         return callback(null, true);
       }
-      return callback(new Error('Not allowed by CORS'));
+      const error = new Error('Not allowed by CORS');
+      error.status = 403;
+      return callback(error);
     },
   })
 );
@@ -65,8 +74,8 @@ app.get('/api/health', (req, res) => {
 });
 
 // Resource routes
-app.use('/api/appointments', appointmentsRouter);
-app.use('/api/complaints', complaintsRouter);
+app.use('/api/appointments', ensureDatabase, appointmentsRouter);
+app.use('/api/complaints', ensureDatabase, complaintsRouter);
 app.use('/api/notifications', notificationsRouter);
 
 // 404 handler for unknown API routes
@@ -86,19 +95,11 @@ app.use((err, req, res, next) => {
 /* ----------------------------- Database & server ---------------------------- */
 
 const PORT = process.env.PORT || 5000;
-const MONGODB_URI = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/car_electrician';
 
-// Server hamesha start hoga
-app.listen(PORT, () => {
-  console.log(`✓ API server running on http://localhost:${PORT}`);
-});
-
-// Database connection attempt (error aane par bhi server nahi rukega)
-mongoose
-  .connect(MONGODB_URI)
-  .then(() => {
-    console.log('✓ MongoDB connected');
-  })
-  .catch((error) => {
-    console.warn('⚠️ MongoDB connection warning (Server still running):', error.message);
+if (process.env.VERCEL !== '1') {
+  app.listen(PORT, () => {
+    console.log(`✓ API server running on http://localhost:${PORT}`);
   });
+}
+
+export default app;

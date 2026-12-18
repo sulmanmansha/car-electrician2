@@ -6,8 +6,14 @@ import axios from 'axios';
  * backend (see vite.config.js), so we can use a relative URL.
  * In production, set VITE_API_URL to your backend's full URL.
  */
+const configuredApiUrl = import.meta.env.VITE_API_URL?.trim();
+const apiRoot = configuredApiUrl
+  ? configuredApiUrl.replace(/\/+$/, '')
+  : '/api';
+const baseURL = apiRoot.endsWith('/api') ? apiRoot : `${apiRoot}/api`;
+
 const api = axios.create({
-  baseURL: import.meta.env.VITE_API_URL || '/api',
+  baseURL,
   headers: { 'Content-Type': 'application/json' },
   withCredentials: true,
 });

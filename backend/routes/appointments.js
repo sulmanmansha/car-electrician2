@@ -13,7 +13,6 @@ import {
 } from '../utils/tracking.js';
 
 const router = Router();
-const offlineAppointments = [];
 
 /** Protect the public lookup from reference-number enumeration. */
 const trackLimiter = rateLimit({
@@ -71,23 +70,6 @@ router.post('/', async (req, res) => {
   try {
     const data = buildAppointmentData(req.body || {});
 
-    if (mongoose.connection.readyState !== 1) {
-      const offlineAppointment = {
-        ...data,
-        _id: `offline-appointment-${Date.now()}`,
-        _offline: true,
-        createdAt: new Date().toISOString(),
-      };
-      offlineAppointments.unshift(offlineAppointment);
-      notifyNewRequest('appointment', offlineAppointment);
-
-      return res.status(201).json({
-        success: true,
-        message: 'Appointment request received successfully.',
-        data: offlineAppointment,
-      });
-    }
-
     const appointment = await createAppointment(data);
     notifyNewRequest('appointment', appointment);
 
@@ -125,10 +107,7 @@ router.post('/track', trackLimiter, async (req, res) => {
       });
     }
 
-    const record =
-      mongoose.connection.readyState !== 1
-        ? offlineAppointments.find((item) => normaliseTrackingId(item.trackingId) === trackingId)
-        : await Appointment.findOne({ trackingId }).lean();
+    const record = await Appointment.findOne({ trackingId }).lean();
 
     // Same message for both cases so a reference cannot be probed for personal data.
     const notFound = () =>
@@ -152,11 +131,6 @@ router.post('/track', trackLimiter, async (req, res) => {
 /** GET /api/appointments — list all appointments (admin only). */
 router.get('/', requireAdmin, async (req, res) => {
   try {
-    if (mongoose.connection.readyState !== 1) {
-      const data = [...offlineAppointments];
-      return res.status(200).json({ success: true, count: data.length, data });
-    }
-
     const appointments = await Appointment.find().sort({ createdAt: -1 });
     return res.status(200).json({
       success: true,
@@ -188,14 +162,11 @@ router.patch('/:id/status', requireAdmin, async (req, res) => {
     }
 
     const id = String(req.params.id || '');
-    const isOffline = id.startsWith('offline-');
-    if (!isOffline && !mongoose.isValidObjectId(id)) {
+    if (!mongoose.isValidObjectId(id)) {
       return res.status(400).json({ success: false, message: 'Invalid appointment reference.' });
     }
 
-    const record = isOffline
-      ? offlineAppointments.find((item) => item._id === id)
-      : await Appointment.findById(id);
+    const record = await Appointment.findById(id);
 
     if (!record) {
       return res.status(404).json({ success: false, message: 'Appointment not found.' });
@@ -226,7 +197,7 @@ router.patch('/:id/status', requireAdmin, async (req, res) => {
     record.status = status;
     record.statusHistory = [...(record.statusHistory || []), entry];
 
-    if (!isOffline) await record.save();
+    await record.save();
     notifyStatusChange('appointment', record, previousStatus);
 
     return res.status(200).json({

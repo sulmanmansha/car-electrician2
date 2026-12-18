@@ -1,9 +1,8 @@
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
 
 const router = Router();
-const sessions = new Map();
 const sessionDurationMs = 8 * 60 * 60 * 1000;
 const sessionCookieName = 'admin_session';
 
@@ -24,30 +23,45 @@ function getCookieValue(req, name) {
   return cookie ? cookie.slice(name.length + 1) : '';
 }
 
-function getSessionToken(req) {
-  const token = getCookieValue(req, sessionCookieName);
-  const expiresAt = sessions.get(token);
-
-  if (!expiresAt) return '';
-  if (expiresAt <= Date.now()) {
-    sessions.delete(token);
-    return '';
-  }
-
-  return token;
-}
-
 function safeEqual(left, right) {
   const leftBuffer = Buffer.from(left);
   const rightBuffer = Buffer.from(right);
   return leftBuffer.length === rightBuffer.length && timingSafeEqual(leftBuffer, rightBuffer);
 }
 
+function createSessionToken(expiresAt) {
+  const payload = `${expiresAt}.${randomBytes(32).toString('hex')}`;
+  const signature = createHmac('sha256', process.env.ADMIN_PASSWORD)
+    .update(payload)
+    .digest('hex');
+  return `${payload}.${signature}`;
+}
+
+function getSessionToken(req) {
+  const token = getCookieValue(req, sessionCookieName);
+  const parts = token.split('.');
+
+  if (parts.length !== 3) return '';
+
+  const [expiresAtText, nonce, signature] = parts;
+  const expiresAt = Number(expiresAtText);
+  if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) return '';
+
+  const payload = `${expiresAtText}.${nonce}`;
+  const expectedSignature = createHmac('sha256', process.env.ADMIN_PASSWORD)
+    .update(payload)
+    .digest('hex');
+
+  return safeEqual(signature, expectedSignature) ? token : '';
+}
+
 function setSessionCookie(res, token) {
-  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  const isProduction = process.env.NODE_ENV === 'production';
+  const sameSite = isProduction ? 'None' : 'Lax';
+  const secure = isProduction ? '; Secure' : '';
   res.setHeader(
     'Set-Cookie',
-    `${sessionCookieName}=${token}; HttpOnly; SameSite=Strict; Path=/api; Max-Age=${sessionDurationMs / 1000}${secure}`,
+    `${sessionCookieName}=${token}; HttpOnly; SameSite=${sameSite}; Path=/api; Max-Age=${sessionDurationMs / 1000}${secure}`,
   );
 }
 
@@ -75,12 +89,8 @@ router.post('/login', loginLimiter, (req, res) => {
     return res.status(401).json({ success: false, message: 'Invalid email or password.' });
   }
 
-  const token = randomBytes(32).toString('hex');
   const expiresAt = Date.now() + sessionDurationMs;
-  for (const [sessionToken, sessionExpiry] of sessions) {
-    if (sessionExpiry <= Date.now()) sessions.delete(sessionToken);
-  }
-  sessions.set(token, expiresAt);
+  const token = createSessionToken(expiresAt);
   setSessionCookie(res, token);
 
   res.status(200).json({ success: true, email: configuredEmail });
@@ -94,13 +104,12 @@ router.get('/session', requireAdmin, (req, res) => {
 });
 
 router.post('/logout', (req, res) => {
-  const token = getCookieValue(req, sessionCookieName);
-  if (token) sessions.delete(token);
-
-  const secure = process.env.NODE_ENV === 'production' ? '; Secure' : '';
+  const isProduction = process.env.NODE_ENV === 'production';
+  const sameSite = isProduction ? 'None' : 'Lax';
+  const secure = isProduction ? '; Secure' : '';
   res.setHeader(
     'Set-Cookie',
-    `${sessionCookieName}=; HttpOnly; SameSite=Strict; Path=/api; Max-Age=0${secure}`,
+    `${sessionCookieName}=; HttpOnly; SameSite=${sameSite}; Path=/api; Max-Age=0${secure}`,
   );
   res.status(200).json({ success: true });
 });
